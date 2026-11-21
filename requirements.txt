@@ -1,1 +1,1 @@
-Este projeto usa Java/Spring Boot e Maven. Nenhum pacote Python é necessário.
+Este projeto não utiliza pacotes Python. O backend é implementado integralmente em Java 21 e Spring Boot.

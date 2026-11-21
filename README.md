@@ -1,82 +1,86 @@
-# AuthLab — laboratório OWASP A07:2025
+# SentinelLab — OWASP A09:2025
 
-Aplicação educacional para demonstrar falhas de autenticação por tentativas excessivas. Ela compara um login demonstrativo sem limite de tentativas com um login protegido por bloqueio temporário. Todas as credenciais são fictícias. O servidor inicia em `127.0.0.1:8080` por padrão.
+Laboratório acadêmico para demonstrar **falhas de registro e alerta de segurança**. O painel compara dois sistemas de login com a mesma validação: o vulnerável não mantém eventos de auditoria; o corrigido registra falhas estruturadas e detecta uma sequência suspeita. A correção deste exercício melhora visibilidade e resposta, sem bloqueio automático.
 
-> Use exclusivamente para apresentação local. O simulador faz quatro requisições contra os endpoints locais, sem aceitar endereços ou alvos fornecidos pelo usuário.
+> Ambiente exclusivamente educacional. O app escuta em `127.0.0.1:8080`. O simulador só envia requisições à própria aplicação. Não use senhas ou tokens reais.
 
 ## Requisitos
 
-- Java 21 (para execução Maven)
-- Maven 3.9 ou superior (ou Docker com Compose)
+- Java 21
+- Maven 3.9+ (ou use o Maven Wrapper incluído)
+- Para Compose: Docker Engine/Desktop com suporte a `docker compose`
 
-O projeto não tem dependências Python; `requirements.txt` registra isso para evitar confusão com projetos Python.
+## Execução
 
-## Iniciar no Windows
-
-No PowerShell, a partir desta pasta:
-
-```powershell
-mvn spring-boot:run
-```
-
-Ou com Docker Desktop:
+Windows PowerShell ou Prompt de Comando:
 
 ```powershell
-docker compose up --build
+.\mvnw.cmd spring-boot:run
 ```
 
-Acesse <http://localhost:8080>. O Compose publica a porta somente no loopback do host.
-
-## Iniciar no Linux
+Linux/macOS:
 
 ```bash
-mvn spring-boot:run
+chmod +x mvnw
+./mvnw spring-boot:run
 ```
 
-Ou:
+O wrapper baixa Maven 3.9.9 na primeira execução e mantém a distribuição no cache do usuário. Requer Java 21 instalado e acesso à internet na primeira execução. Acesse <http://localhost:8080>.
+
+Com Docker Compose:
 
 ```bash
 docker compose up --build
 ```
 
-Acesse <http://localhost:8080>. Para encerrar, use `Ctrl+C` ou `docker compose down`.
+A porta publicada é vinculada a `127.0.0.1` no host. Para parar: `docker compose down`.
 
-## Roteiro de demonstração
+## Roteiro para o seminário
 
-1. Abra o endereço local e explique que as credenciais são de demonstração.
-2. Clique em **Comparar os dois**. O simulador envia `123456`, `senha123`, `admin123` e `Demo@2026`, nessa ordem, com intervalo de aproximadamente um segundo.
-3. No painel vulnerável, observe três respostas `401` e a autenticação `200` na quarta tentativa.
-4. No protegido, observe as três falhas e a quarta resposta `429`, com `Retry-After`, mesmo que a senha esteja correta. A quarta tentativa ocorre após o intervalo visual da sequência; o bloqueio começa ao atingir a terceira falha.
-5. Mostre os contadores e a linha do tempo, depois use **Reiniciar demonstração** para limpar tentativas, eventos e bloqueios.
+1. Apresente o aviso de laboratório local e os dois painéis.
+2. Clique **Executar comparação**. O navegador envia seis credenciais fixas inválidas em sequência a cada endpoint (12 requisições no total).
+3. Confirme HTTP 401 em todas as tentativas dos dois cenários.
+4. No vulnerável, observe que o histórico visual mostra as respostas, mas o dashboard permanece sem eventos de auditoria ou alertas persistidos.
+5. No corrigido, observe seis eventos `AUTH_FAILURE`. Ao atingir a quinta falha dentro de 60 segundos, aparece um alerta `BRUTE_FORCE_SUSPECTED`, severidade `HIGH`; a sexta tentativa continua sendo aceita pelo endpoint como tentativa normal e também retorna HTTP 401.
+6. Use **Reconhecer alerta** para registrar a ação de resposta e **Reiniciar** para zerar o estado da demonstração.
 
-Os botões individuais permitem observar cada cenário de modo isolado. **Interromper** para o simulador; o bloqueio configurado no backend continua até expirar ou até reiniciar o laboratório.
+Os formulários de login de ambos os painéis também enviam requisições reais. A conta demonstrativa é `aluno@demo.local`, senha `Demo@2026`. Não use qualquer senha pessoal. O simulador usa apenas valores inválidos fixos.
 
 ## Endpoints
 
-- `POST /api/login/vulneravel` — BCrypt, sem limitação de tentativas.
-- `POST /api/login/protegido` — Argon2, três falhas iniciam bloqueio por 30 segundos; tentativas durante o bloqueio respondem `429` e `Retry-After`.
-- `GET /api/stats` — contadores agregados e eventos sem senhas.
-- `POST /api/reset` — reinicia contadores, bloqueios e histórico.
+- `POST /api/login/vulneravel` e `POST /api/login/protegido` recebem JSON `{ "email": "...", "password": "..." }`.
+- `GET /api/dashboard` retorna contadores, eventos e alertas.
+- `POST /api/alerts/{id}/acknowledge` reconhece um alerta.
+- `POST /api/reset` limpa eventos, alertas, janelas de detecção e contadores.
 
-O usuário demonstrativo é `aluno@demo.local`; a senha correta é `Demo@2026`. Os outros três valores são senhas incorretas previstas para a sequência. O backend compara as credenciais e nenhum campo de senha é armazenado em eventos. O ambiente usa H2 em memória.
+Em ambos os logins, a senha demonstrativa é verificada por Argon2. Requisições inválidas respondem `401`. O sistema vulnerável não grava falhas. No corrigido, cada falha produz um evento `AUTH_FAILURE`; cinco falhas no período móvel de 60 segundos geram um único alerta `BRUTE_FORCE_SUSPECTED` de severidade `HIGH` por janela. O monitor não interrompe nem bloqueia novas autenticações.
 
-## Executar testes
+O H2 é em memória e o histórico persistido dura apenas até reiniciar a aplicação. Eventos estruturados vão para o banco e para o logger `SECURITY_AUDIT`. Os campos de auditoria não incluem senha, token ou corpo da requisição; apenas `demo-account`, tipo, severidade, status HTTP e horário. Os indicadores agregam tentativas dos dois cenários; a trilha detalhada existe somente no corrigido.
+
+## Testes
 
 ```bash
-mvn test
+./mvnw test
 ```
 
-Os testes cobrem a aceitação na quarta tentativa no cenário vulnerável e a resposta `429` no protegido.
+No Windows:
 
-## Conceitos
+```powershell
+.\mvnw.cmd test
+```
 
-- **Força bruta:** tentativa repetida de combinações até acertar uma senha.
-- **Credential stuffing:** reutilização automatizada de pares de credenciais vazados.
-- **CWE-307:** restrição inadequada de tentativas excessivas de autenticação.
-- **A07:2025:** falhas de autenticação contemplam controles que permitem adivinhar ou automatizar logins.
-- **Rate limiting e bloqueio temporário:** reduzem a velocidade de tentativas e impõem espera. Em sistemas reais, também é necessário considerar limites por conta e origem, monitoramento, resposta a abuso e prevenção de negação de serviço por bloqueio malicioso.
-- **MFA:** acrescenta um fator independente e reduz o impacto de uma senha conhecida ou reutilizada.
+Os testes JUnit 5 / Spring Boot verificam HTTP 401 nos dois endpoints, ausência de auditoria no vulnerável, seis eventos e um alerta HIGH no corrigido e reconhecimento do alerta.
 
-## Segurança e escopo
+## Princípio educacional
 
-A aplicação desabilita CSRF apenas para manter simples os endpoints locais da demonstração, não cria sessão de usuário real e não deve ser exposta à rede. O padrão Spring escuta em `127.0.0.1`; o Compose ajusta o bind dentro do container e publica a porta exclusivamente em `127.0.0.1` do host. A senha correta é embutida como dado de demonstração e submetida ao encoder seguro em memória no início. Não use esta configuração como autenticação de produção.
+A A09 trata de falhas que impedem detecção e resposta: sem registro consistente e alertas, atividade maliciosa pode permanecer despercebida. O laboratório registra os fatos necessários para investigação, correlaciona falhas em janela de tempo e oferece um fluxo explícito de reconhecimento. Em produção, logs precisam de retenção, acesso restrito, integridade, proteção contra injeção e encaminhamento seguro para monitoramento centralizado.
+
+## Verificação deste workspace
+
+A implementação inclui Maven Wrapper para baixar Maven 3.9.9 na primeira execução.
+
+### Resultado da tentativa de execução neste workspace
+
+A tentativa `.\mvnw.cmd test` não chegou à compilação: o ambiente não tem Maven/Java instalados e não conseguiu conectar ao servidor remoto do Apache para baixar a distribuição Maven do wrapper. A suíte está incluída, porém ainda precisa ser executada em um ambiente com Java 21 e acesso ao download inicial. Este resultado não deve ser interpretado como suíte aprovada.
+
+

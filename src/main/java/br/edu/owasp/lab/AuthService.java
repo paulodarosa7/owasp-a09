@@ -1,55 +1,75 @@
 package br.edu.owasp.lab;
 
+import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.*;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.*;
-import org.springframework.security.crypto.argon2.Argon2PasswordEncoder;
-import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
-import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.security.crypto.argon2.Argon2PasswordEncoder;
+import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 
 @Service
 public class AuthService {
-    private static final String DEMO_EMAIL = "aluno@demo.local";
-    private final PasswordEncoder bcrypt = new BCryptPasswordEncoder();
-    private final PasswordEncoder argon2 = Argon2PasswordEncoder.defaultsForSpringSecurity_v5_8();
-    private final String bcryptHash = bcrypt.encode("Demo@2026");
-    private final String argonHash = argon2.encode("Demo@2026");
-    private final JdbcTemplate jdbc;
-    private final Map<String,Integer> failures = new ConcurrentHashMap<>();
-    private final Map<String,Long> blockedUntil = new ConcurrentHashMap<>();
-    private final AtomicLong attempts = new AtomicLong(), rejected = new AtomicLong(), blocked = new AtomicLong(), successes = new AtomicLong();
+ private static final Logger audit=LoggerFactory.getLogger("SECURITY_AUDIT");
+ private static final String DEMO_USER="aluno@demo.local";
+ private static final long WINDOW_MS=60_000L;
+ private final JdbcTemplate jdbc;
+ private final PasswordEncoder passwordEncoder=Argon2PasswordEncoder.defaultsForSpringSecurity_v5_8();
+ private final String passwordHash=passwordEncoder.encode("Demo@2026");
+ private final AtomicLong attempts=new AtomicLong(), failures=new AtomicLong(), alertsCreated=new AtomicLong();
+ private final Map<String,Deque<Long>> failureWindows=new HashMap<>();
+ private final Map<String,Long> lastAlertAt=new HashMap<>();
 
-    public AuthService(JdbcTemplate jdbc) { this.jdbc=jdbc; }
-    public synchronized ResponseEntity<Map<String,Object>> login(String scenario, String email, String password) {
-        String user = email == null ? "" : email.trim().toLowerCase(Locale.ROOT);
-        attempts.incrementAndGet();
-        if (scenario.equals("protegido")) {
-            long now=System.currentTimeMillis(), until=blockedUntil.getOrDefault(user,0L);
-            if (until>now) { blocked.incrementAndGet(); event(scenario,"BLOCKED",429); return response(429,"Bloqueado temporariamente",Map.of("Retry-After",String.valueOf(Math.max(1,(until-now+999)/1000)))); }
-            if (until>0) { blockedUntil.remove(user); failures.remove(user); }
-        }
-        boolean valid = DEMO_EMAIL.equals(user) && password != null && (scenario.equals("vulneravel") ? bcrypt.matches(password,bcryptHash) : argon2.matches(password,argonHash));
-        if (valid) { successes.incrementAndGet(); failures.remove(user); event(scenario,"SUCCESS",200); return response(200,"Autenticação bem-sucedida",Map.of()); }
-        rejected.incrementAndGet(); event(scenario,"FAILURE",401);
-        if (scenario.equals("protegido")) {
-            int n=failures.merge(user,1,Integer::sum);
-            if(n>=3) { blockedUntil.put(user,System.currentTimeMillis()+30_000); event(scenario,"LOCKOUT",423); }
-        }
-        return response(401,"Credenciais inválidas",Map.of());
-    }
-    private ResponseEntity<Map<String,Object>> response(int status,String message,Map<String,String> headers) {
-        Map<String,Object> body=new LinkedHashMap<>(); body.put("status",status); body.put("message",message);
-        HttpHeaders h=new HttpHeaders(); headers.forEach(h::set); h.setContentType(MediaType.APPLICATION_JSON);
-        return new ResponseEntity<>(body,h,HttpStatusCode.valueOf(status));
-    }
-    private void event(String scenario,String type,int status) { jdbc.update("INSERT INTO security_events(scenario,event_type,http_status,occurred_at) VALUES(?,?,?,?)",scenario,type,status,java.sql.Timestamp.from(Instant.now())); }
-    public synchronized void reset() { failures.clear(); blockedUntil.clear(); attempts.set(0); rejected.set(0); blocked.set(0); successes.set(0); jdbc.update("DELETE FROM security_events"); }
-    public Map<String,Object> stats() {
-        List<Map<String,Object>> events=jdbc.query("SELECT scenario,event_type,http_status,occurred_at FROM security_events ORDER BY id DESC LIMIT 60",(rs,n)->Map.of("scenario",rs.getString(1),"type",rs.getString(2),"status",rs.getInt(3),"time",rs.getTimestamp(4).toInstant().toString()));
-        return Map.of("attempts",attempts.get(),"rejected",rejected.get(),"blocked",blocked.get(),"successes",successes.get(),"events",events);
-    }
+ public AuthService(JdbcTemplate jdbc){this.jdbc=jdbc;}
+ public synchronized ResponseEntity<Map<String,Object>> login(String scenario,String email,String password){
+  attempts.incrementAndGet();
+  String normalized=email==null?"":email.trim().toLowerCase(Locale.ROOT);
+  boolean valid=DEMO_USER.equals(normalized)&&password!=null&&passwordEncoder.matches(password,passwordHash);
+  int status=valid?200:401;
+  if(!valid){failures.incrementAndGet(); if("protegido".equals(scenario)) recordFailure(normalized);}
+  else if("protegido".equals(scenario)) recordEvent("AUTH_SUCCESS","LOW",200);
+  return ResponseEntity.status(status).body(Map.of("status",status,"message",valid?"Autenticação demonstrativa bem-sucedida":"Credenciais inválidas"));
+ }
+ private void recordFailure(String accountKey){
+  long now=System.currentTimeMillis();
+  recordEvent("AUTH_FAILURE","MEDIUM",401);
+  Deque<Long> window=failureWindows.computeIfAbsent(accountKey,k->new ArrayDeque<>());
+  while(!window.isEmpty()&&now-window.peekFirst()>WINDOW_MS)window.removeFirst();
+  window.addLast(now);
+  Long last=lastAlertAt.get(accountKey);
+  if(window.size()>=5&&(last==null||now-last>=WINDOW_MS)){
+   recordAlert(now); lastAlertAt.put(accountKey,now);
+  }
+ }
+ private void recordEvent(String type,String severity,int status){
+  Instant now=Instant.now();
+  jdbc.update("INSERT INTO security_events(scenario,event_type,severity,http_status,occurred_at,subject) VALUES(?,?,?,?,?,?)","protegido",type,severity,status,Timestamp.from(now),"demo-account");
+  audit.atInfo().addKeyValue("event_type",type).addKeyValue("scenario","protegido").addKeyValue("severity",severity).addKeyValue("http_status",status).addKeyValue("subject","demo-account").log("security_event");
+ }
+ private void recordAlert(long now){
+  Instant timestamp=Instant.ofEpochMilli(now);
+  jdbc.update("INSERT INTO security_alerts(alert_type,severity,message,created_at,acknowledged) VALUES(?,?,?,?,FALSE)","BRUTE_FORCE_SUSPECTED","Cinco ou mais falhas de autenticação em uma janela de 60 segundos.",Timestamp.from(timestamp));
+  alertsCreated.incrementAndGet();
+  audit.atWarn().addKeyValue("event_type","BRUTE_FORCE_SUSPECTED").addKeyValue("severity","HIGH").addKeyValue("threshold",5).addKeyValue("window_seconds",60).addKeyValue("subject","demo-account").log("security_alert");
+ }
+ public synchronized Map<String,Object> acknowledge(long id){
+  int changed=jdbc.update("UPDATE security_alerts SET acknowledged=TRUE,acknowledged_at=? WHERE id=? AND acknowledged=FALSE",Timestamp.from(Instant.now()),id);
+  if(changed>0)audit.atInfo().addKeyValue("event_type","ALERT_ACKNOWLEDGED").addKeyValue("alert_id",id).log("security_response");
+  return Map.of("acknowledged",changed>0,"id",id);
+ }
+ public synchronized Map<String,Object> stats(){
+  List<Map<String,Object>> events=jdbc.query("SELECT id,event_type,severity,http_status,occurred_at,subject FROM security_events ORDER BY id DESC LIMIT 100",(rs,n)->Map.of("id",rs.getLong("id"),"type",rs.getString("event_type"),"severity",rs.getString("severity"),"status",rs.getInt("http_status"),"time",rs.getTimestamp("occurred_at").toInstant().toString(),"subject",rs.getString("subject")));
+  List<Map<String,Object>> alerts=jdbc.query("SELECT id,alert_type,severity,message,created_at,acknowledged FROM security_alerts ORDER BY id DESC LIMIT 50",(rs,n)->Map.of("id",rs.getLong("id"),"type",rs.getString("alert_type"),"severity",rs.getString("severity"),"message",rs.getString("message"),"time",rs.getTimestamp("created_at").toInstant().toString(),"acknowledged",rs.getBoolean("acknowledged")));
+  long active=jdbc.queryForObject("SELECT COUNT(*) FROM security_alerts WHERE acknowledged=FALSE",Long.class);
+  return Map.of("attempts",attempts.get(),"failures",failures.get(),"events",events,"alerts",alerts,"alertsCreated",alertsCreated.get(),"activeAlerts",active);
+ }
+ public synchronized void reset(){
+  failureWindows.clear();lastAlertAt.clear();attempts.set(0);failures.set(0);alertsCreated.set(0);
+  jdbc.update("DELETE FROM security_events");jdbc.update("DELETE FROM security_alerts");
+ }
 }
+
