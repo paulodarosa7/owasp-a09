@@ -16,6 +16,7 @@ class AuthServiceTest {
  @Autowired MockMvc mvc;
  @Autowired AuthService auth;
  private static final String BODY="{\"email\":\"aluno@demo.local\",\"password\":\"wrong\"}";
+ private static final String HONEYTOKEN_BODY="{\"token\":\"honeytoken-demo-a09-2026\"}";
  @BeforeEach void reset(){auth.reset();}
 
  @Test void bothSystemsReturn401ForInvalidLogins()throws Exception{
@@ -43,6 +44,22 @@ class AuthServiceTest {
   long id=((Number)((java.util.Map<?,?>)((java.util.List<?>)auth.stats().get("alerts")).get(0)).get("id")).longValue();
   mvc.perform(post("/api/alerts/"+id+"/acknowledge")).andExpect(status().isOk()).andExpect(jsonPath("$.acknowledged").value(true));
   assertEquals(0L,((Number)auth.stats().get("activeAlerts")).longValue());
+ }
+ @Test void honeytokenAccessIsDeniedAndCreatesAnAuditableHighAlert()throws Exception{
+  mvc.perform(post("/api/honeytoken/use").contentType("application/json").content(HONEYTOKEN_BODY))
+    .andExpect(status().isForbidden());
+  var stats=auth.stats();
+  var events=(java.util.List<?>)stats.get("events");
+  assertEquals(1,events.size());
+  assertEquals("HONEYTOKEN_ACCESSED",((java.util.Map<?,?>)events.get(0)).get("type"));
+  assertEquals(403,((java.util.Map<?,?>)events.get(0)).get("status"));
+  var alerts=(java.util.List<?>)stats.get("alerts");
+  assertEquals(1,alerts.size());
+  assertEquals("HONEYTOKEN_TRIGGERED",((java.util.Map<?,?>)alerts.get(0)).get("type"));
+  assertEquals("HIGH",((java.util.Map<?,?>)alerts.get(0)).get("severity"));
+  assertEquals(1L,((Number)stats.get("attempts")).longValue());
+  assertEquals(0L,((Number)stats.get("failures")).longValue());
+  assertFalse(stats.toString().contains("honeytoken-demo-a09-2026"));
  }
  @Test void resetClearsEventsAlertsAndIndicators()throws Exception{
   mvc.perform(post("/api/login/protegido").contentType("application/json").content(BODY));

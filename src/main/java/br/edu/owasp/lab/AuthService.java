@@ -16,6 +16,7 @@ import org.springframework.stereotype.Service;
 public class AuthService {
  private static final Logger audit=LoggerFactory.getLogger("SECURITY_AUDIT");
  private static final String DEMO_USER="aluno@demo.local";
+ private static final String HONEYTOKEN="honeytoken-demo-a09-2026";
  private static final long WINDOW_MS=60_000L;
  private final JdbcTemplate jdbc;
  private final PasswordEncoder passwordEncoder=Argon2PasswordEncoder.defaultsForSpringSecurity_v5_8();
@@ -34,6 +35,15 @@ public class AuthService {
   else if("protegido".equals(scenario)) recordEvent("AUTH_SUCCESS","LOW",200);
   return ResponseEntity.status(status).body(Map.of("status",status,"message",valid?"Autenticação demonstrativa bem-sucedida":"Credenciais inválidas"));
  }
+ public synchronized ResponseEntity<Map<String,Object>> useHoneytoken(String token){
+  attempts.incrementAndGet();
+  if(HONEYTOKEN.equals(token)){
+   Instant now=Instant.now();
+   recordEvent("HONEYTOKEN_ACCESSED","HIGH",403,"honeytoken-tripwire");
+   persistAlert("HONEYTOKEN_TRIGGERED","A identidade-isca de demonstração foi acessada.",now,"honeytoken-tripwire",false);
+  }
+  return ResponseEntity.status(HttpStatus.FORBIDDEN).body(Map.of("status",403,"message","Acesso negado"));
+ }
  private void recordFailure(String accountKey){
   long now=System.currentTimeMillis();
   recordEvent("AUTH_FAILURE","MEDIUM",401);
@@ -46,15 +56,22 @@ public class AuthService {
   }
  }
  private void recordEvent(String type,String severity,int status){
+  recordEvent(type,severity,status,"demo-account");
+ }
+ private void recordEvent(String type,String severity,int status,String subject){
   Instant now=Instant.now();
-  jdbc.update("INSERT INTO security_events(scenario,event_type,severity,http_status,occurred_at,subject) VALUES(?,?,?,?,?,?)","protegido",type,severity,status,Timestamp.from(now),"demo-account");
-  audit.atInfo().addKeyValue("event_type",type).addKeyValue("scenario","protegido").addKeyValue("severity",severity).addKeyValue("http_status",status).addKeyValue("subject","demo-account").log("security_event");
+  jdbc.update("INSERT INTO security_events(scenario,event_type,severity,http_status,occurred_at,subject) VALUES(?,?,?,?,?,?)","protegido",type,severity,status,Timestamp.from(now),subject);
+  audit.atInfo().addKeyValue("event_type",type).addKeyValue("scenario","protegido").addKeyValue("severity",severity).addKeyValue("http_status",status).addKeyValue("subject",subject).log("security_event");
  }
  private void recordAlert(long now){
-  Instant timestamp=Instant.ofEpochMilli(now);
-  jdbc.update("INSERT INTO security_alerts(alert_type,severity,message,created_at,acknowledged) VALUES(?,?,?,?,FALSE)","BRUTE_FORCE_SUSPECTED","HIGH","Cinco ou mais falhas de autenticação em uma janela de 60 segundos.",Timestamp.from(timestamp));
+  persistAlert("BRUTE_FORCE_SUSPECTED","Cinco ou mais falhas de autenticação em uma janela de 60 segundos.",Instant.ofEpochMilli(now),"demo-account",true);
+ }
+ private void persistAlert(String type,String message,Instant timestamp,String subject,boolean bruteForce){
+  jdbc.update("INSERT INTO security_alerts(alert_type,severity,message,created_at,acknowledged) VALUES(?,?,?,?,FALSE)",type,"HIGH",message,Timestamp.from(timestamp));
   alertsCreated.incrementAndGet();
-  audit.atWarn().addKeyValue("event_type","BRUTE_FORCE_SUSPECTED").addKeyValue("severity","HIGH").addKeyValue("threshold",5).addKeyValue("window_seconds",60).addKeyValue("subject","demo-account").log("security_alert");
+  var alert=audit.atWarn().addKeyValue("event_type",type).addKeyValue("severity","HIGH").addKeyValue("subject",subject);
+  if(bruteForce)alert.addKeyValue("threshold",5).addKeyValue("window_seconds",60);
+  alert.log("security_alert");
  }
  public synchronized Map<String,Object> acknowledge(long id){
   int changed=jdbc.update("UPDATE security_alerts SET acknowledged=TRUE,acknowledged_at=? WHERE id=? AND acknowledged=FALSE",Timestamp.from(Instant.now()),id);
