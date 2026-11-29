@@ -52,7 +52,7 @@ public class AuthService {
  }
  private void recordAlert(long now){
   Instant timestamp=Instant.ofEpochMilli(now);
-  jdbc.update("INSERT INTO security_alerts(alert_type,severity,message,created_at,acknowledged) VALUES(?,?,?,?,FALSE)","BRUTE_FORCE_SUSPECTED","Cinco ou mais falhas de autenticação em uma janela de 60 segundos.",Timestamp.from(timestamp));
+  jdbc.update("INSERT INTO security_alerts(alert_type,severity,message,created_at,acknowledged) VALUES(?,?,?,?,FALSE)","BRUTE_FORCE_SUSPECTED","HIGH","Cinco ou mais falhas de autenticação em uma janela de 60 segundos.",Timestamp.from(timestamp));
   alertsCreated.incrementAndGet();
   audit.atWarn().addKeyValue("event_type","BRUTE_FORCE_SUSPECTED").addKeyValue("severity","HIGH").addKeyValue("threshold",5).addKeyValue("window_seconds",60).addKeyValue("subject","demo-account").log("security_alert");
  }
@@ -72,4 +72,5 @@ public class AuthService {
   jdbc.update("DELETE FROM security_events");jdbc.update("DELETE FROM security_alerts");
  }
 }
+
 

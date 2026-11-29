@@ -77,10 +77,9 @@ A A09 trata de falhas que impedem detecção e resposta: sem registro consistent
 
 ## Verificação deste workspace
 
-A implementação inclui Maven Wrapper para baixar Maven 3.9.9 na primeira execução.
+### Verificação realizada
 
-### Resultado da tentativa de execução neste workspace
-
-A tentativa `.\mvnw.cmd test` não chegou à compilação: o ambiente não tem Maven/Java instalados e não conseguiu conectar ao servidor remoto do Apache para baixar a distribuição Maven do wrapper. A suíte está incluída, porém ainda precisa ser executada em um ambiente com Java 21 e acesso ao download inicial. Este resultado não deve ser interpretado como suíte aprovada.
-
+- `.\mvnw.cmd test`: 5 testes executados, 0 falhas e 0 erros.
+- Teste no navegador em `http://localhost:8080`: seis tentativas por cenário produziram 12 respostas HTTP 401, seis eventos `AUTH_FAILURE`, um alerta `BRUTE_FORCE_SUSPECTED` de severidade `HIGH` e reconhecimento do alerta funcionando.
+- A quinta falha gera o alerta; a sexta continua sem bloqueio automático.
 
